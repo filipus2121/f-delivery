@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  // sqlite — локально; postgresql — в облаке (переключается скриптом scripts/set-provider.js)
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── Пользователи ───────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  login        String   @unique
+  passwordHash String
+  role         String // customer | courier | company | admin
+  name         String
+  phone        String?
+  discord      String?
+  blocked      Boolean  @default(false)
+  cardDetails  String? // JSON: {"BYN":"...","USD":"...","RUB":"..."} — реквизиты курьера
+  createdAt    DateTime @default(now())
+
+  wallet           Wallet?
+  stores           Store[]
+  savedAddresses   SavedAddress[]
+  ordersAsCustomer Order[]             @relation("customerOrders")
+  ordersAsCourier  Order[]             @relation("courierOrders")
+  reviewsGiven     Review[]            @relation("reviewAuthor")
+  reviewsReceived  Review[]            @relation("reviewTarget")
+  notifications    Notification[]
+  topupRequests    TopupRequest[]
+  withdrawRequests WithdrawRequest[]
+  statusEvents     OrderStatusEvent[]
+  walletTx         WalletTransaction[]
+}
+
+model SavedAddress {
+  id      String @id @default(cuid())
+  userId  String
+  label   String
+  address String
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────── Кошельки ───────────────────────────
+
+model Wallet {
+  id            String              @id @default(cuid())
+  userId        String              @unique
+  balance       Int                 @default(0) // минимальные единицы (FRP$ = целые)
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions  WalletTransaction[]
+}
+
+model WalletTransaction {
+  id           String   @id @default(cuid())
+  walletId     String
+  amount       Int // со знаком: + пополнение/начисление, − списание/вывод
+  balanceAfter Int
+  type         String // order_payment | order_income | order_refund | topup | withdraw | admin_adjust
+  comment      String?
+  orderId      String?
+  adminId      String?
+  createdAt    DateTime @default(now())
+  wallet       Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  user         User?    @relation(fields: [userIdRef], references: [id])
+  userIdRef    String?
+}
+
+// ─────────────────────────── Магазины и товары ───────────────────────────
+
+model Store {
+  id              String    @id @default(cuid())
+  companyId       String
+  name            String
+  description     String    @default("")
+  logo            String    @default("") // emoji или URL
+  cover           String    @default("") // URL обложки
+  category        String    @default("Разное")
+  open            Boolean   @default(true)
+  openTime        String    @default("10:00")
+  closeTime       String    @default("22:00")
+  rating          Float     @default(5)
+  deliveryMinutes Int       @default(30)
+  deliveryFeeBase Int       @default(99) // «обычная» стоимость доставки, целые единицы
+  deliveryFee     Int       @default(99) // текущая стоимость доставки
+  autoPilot       Boolean   @default(false) // демо: магазин сам принимает заказы
+  createdAt       DateTime  @default(now())
+
+  company  User      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  products Product[]
+  orders   Order[]
+}
+
+model Product {
+  id          String  @id @default(cuid())
+  storeId     String
+  name        String
+  description String  @default("")
+  price       Int // целые единицы
+  image       String  @default("")
+  category    String  @default("Меню")
+  available   Boolean @default(true)
+  sort        Int     @default(0)
+
+  store  Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  items  OrderItem[]
+}
+
+// ─────────────────────────── Заказы ───────────────────────────
+
+model Order {
+  id            String    @id @default(cuid())
+  number        Int       @unique // присваивается в коде
+  storeId       String
+  customerId    String? // null для ручных заказов кампании
+  createdById   String? // кто создал (заказчик или кампания)
+  origin        String    @default("customer") // customer | manual
+  courierId     String?
+  status        String    @default("created")
+  address       String
+  comment       String    @default("")
+  phone         String?
+  paymentMethod String // frp | cash | card
+  currency      String    @default("FRP") // FRP | BYN | USD | RUB
+  itemsTotal    Int
+  deliveryFee   Int       @default(0)
+  total         Int
+  courierEarning   Int    @default(0)
+  companyEarning   Int    @default(0)
+  paymentConfirmed Boolean @default(false) // подтверждение оплаты картой курьером
+  cancelReason  String?
+  searchDeadline DateTime? // дедлайн поиска курьера
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deliveredAt   DateTime?
+
+  store    Store              @relation(fields: [storeId], references: [id])
+  customer User?              @relation("customerOrders", fields: [customerId], references: [id])
+  courier  User?              @relation("courierOrders", fields: [courierId], references: [id])
+  items    OrderItem[]
+  events   OrderStatusEvent[]
+  review   Review?
+}
+
+model OrderItem {
+  id        String  @id @default(cuid())
+  orderId   String
+  productId String?
+  name      String
+  price     Int
+  qty       Int
+  image     String  @default("")
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product? @relation(fields: [productId], references: [id])
+}
+
+model OrderStatusEvent {
+  id        String   @id @default(cuid())
+  orderId   String
+  status    String
+  byUserId  String?
+  note      String?
+  createdAt DateTime @default(now())
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  byUser    User?    @relation(fields: [byUserId], references: [id])
+}
+
+model Review {
+  id            String   @id @default(cuid())
+  orderId       String   @unique
+  authorId      String
+  targetId      String? // курьер
+  storeRating   Int
+  courierRating Int
+  comment       String   @default("")
+  createdAt     DateTime @default(now())
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  author        User     @relation("reviewAuthor", fields: [authorId], references: [id])
+  target        User?    @relation("reviewTarget", fields: [targetId], references: [id])
+}
+
+// ─────────────────────────── Уведомления ───────────────────────────
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  body      String   @default("")
+  kind      String   @default("info")
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────── Запросы FRP$ ───────────────────────────
+
+model TopupRequest {
+  id            String    @id @default(cuid())
+  userId        String
+  amount        Int
+  discord       String
+  status        String    @default("pending") // pending | approved | rejected
+  reason        String?
+  processedById String?
+  createdAt     DateTime  @default(now())
+  processedAt   DateTime?
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model WithdrawRequest {
+  id            String    @id @default(cuid())
+  userId        String
+  amount        Int
+  discord       String
+  status        String    @default("pending") // pending | done | rejected
+  reason        String?
+  processedById String?
+  createdAt     DateTime  @default(now())
+  processedAt   DateTime?
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
